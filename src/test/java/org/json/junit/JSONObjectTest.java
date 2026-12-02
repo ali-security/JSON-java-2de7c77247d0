@@ -206,13 +206,17 @@ public class JSONObjectTest {
      */
     @Test
     public void unquotedText() {
-        String str = "{key1:value1, key2:42}";
+        String str = "{key1:value1, key2:42, 1.2 : 3.4, -7e5 : something!}";
         JSONObject jsonObject = new JSONObject(str);
         String textStr = jsonObject.toString();
         assertTrue("expected key1", textStr.contains("\"key1\""));
         assertTrue("expected value1", textStr.contains("\"value1\""));
         assertTrue("expected key2", textStr.contains("\"key2\""));
         assertTrue("expected 42", textStr.contains("42"));
+        assertTrue("expected 1.2", textStr.contains("\"1.2\""));
+        assertTrue("expected 3.4", textStr.contains("3.4"));
+        assertTrue("expected -7E+5", textStr.contains("\"-7E+5\""));
+        assertTrue("expected something!", textStr.contains("\"something!\""));
         Util.checkJSONObjectMaps(jsonObject);
     }
     
@@ -2199,6 +2203,51 @@ public class JSONObjectTest {
                     e.getMessage());
         }
         try {
+            // key is a nested map
+            String str = "{{\"foo\": \"bar\"}: \"baz\"}";
+            assertNull("Expected an exception",new JSONObject(str));
+        } catch (JSONException e) {
+            assertEquals("Expecting an exception message",
+                "Missing value at 1 [character 2 line 1]",
+                e.getMessage());
+        }
+        try {
+            // key is a nested array containing a map
+            String str = "{\"a\": 1, [{\"foo\": \"bar\"}]: \"baz\"}";
+            assertNull("Expected an exception",new JSONObject(str));
+        } catch (JSONException e) {
+            assertEquals("Expecting an exception message",
+                "Missing value at 9 [character 10 line 1]",
+                e.getMessage());
+        }
+        try {
+            // key contains }
+            String str = "{foo}: 2}";
+            assertNull("Expected an exception",new JSONObject(str));
+        } catch (JSONException e) {
+            assertEquals("Expecting an exception message",
+                "Expected a ':' after a key at 5 [character 6 line 1]",
+                e.getMessage());
+        }
+        try {
+            // key contains ]
+            String str = "{foo]: 2}";
+            assertNull("Expected an exception",new JSONObject(str));
+        } catch (JSONException e) {
+            assertEquals("Expecting an exception message",
+                "Expected a ':' after a key at 5 [character 6 line 1]",
+                e.getMessage());
+        }
+        try {
+            // \0 after ,
+            String str = "{\"myKey\":true, \0\"myOtherKey\":false}";
+            assertNull("Expected an exception",new JSONObject(str));
+        } catch (JSONException e) {
+            assertEquals("Expecting an exception message",
+                    "A JSONObject text must end with '}' at 15 [character 16 line 1]",
+                    e.getMessage());
+        }
+        try {
             // append to wrong key
             String str = "{\"myKey\":true, \"myOtherKey\":false}";
             JSONObject jsonObject = new JSONObject(str);
@@ -3487,6 +3536,93 @@ public class JSONObjectTest {
         JSONObject json_input = new JSONObject(tokener);
         assertNotNull(json_input);
         fail("Excepected Exception.");
+    }
+
+    /**
+     * Builds the nested input from the CVE-2023-5072 advisory. Each level uses
+     * a separator followed by a NUL character to slip a JSON object into key
+     * position. Converting such keys to strings escapes the backslashes of the
+     * inner levels again, so the memory needed grows exponentially with depth.
+     */
+    private static String makeNestedObjectKeys(int depth) {
+        if (depth == 0) {
+            return "{\"a\":1}";
+        }
+        return "{\"a\":1;\t\0" + makeNestedObjectKeys(depth - 1) + ":1}";
+    }
+
+    /**
+     * Tests the CVE-2023-5072 proof of concept. A 367 character input used to
+     * exhaust memory. See https://github.com/stleary/JSON-java/issues/758
+     */
+    @Test(timeout = 60000)
+    public void issue758NestedObjectKeysDoNotExhaustMemory() {
+        String input = makeNestedObjectKeys(30);
+        try {
+            new JSONObject(input);
+            fail("Expected an exception");
+        } catch (JSONException e) {
+            assertEquals("Expecting an exception message",
+                    "A JSONObject text must end with '}' at 8 [character 9 line 1]",
+                    e.getMessage());
+        }
+    }
+
+    /**
+     * A NUL character after a ',' must not let a JSON object be used as a key.
+     * See https://github.com/stleary/JSON-java/issues/758
+     */
+    @Test
+    public void issue758ObjectKeyAfterNulCharacterIsRejected() {
+        try {
+            new JSONObject("{\"a\":1, \0{\"b\":2}:3}");
+            fail("Expected an exception");
+        } catch (JSONException e) {
+            assertEquals("Expecting an exception message",
+                    "A JSONObject text must end with '}' at 8 [character 9 line 1]",
+                    e.getMessage());
+        }
+    }
+
+    /**
+     * A NUL character after a ';' must not let a JSON array be used as a key.
+     * See https://github.com/stleary/JSON-java/issues/758
+     */
+    @Test
+    public void issue758ArrayKeyAfterNulCharacterIsRejected() {
+        try {
+            new JSONObject("{\"a\":1;\t\0[{\"b\":2}]:3}");
+            fail("Expected an exception");
+        } catch (JSONException e) {
+            assertEquals("Expecting an exception message",
+                    "A JSONObject text must end with '}' at 8 [character 9 line 1]",
+                    e.getMessage());
+        }
+    }
+
+    /**
+     * JSON objects and arrays are never accepted as keys, wherever they appear.
+     * See https://github.com/stleary/JSON-java/issues/758
+     */
+    @Test
+    public void issue758ObjectAndArrayKeysAreRejected() {
+        String[] inputs = {
+            "{{\"b\":2}:3}",
+            "{[\"b\"]:3}",
+            "{\"a\":1, {\"b\":2}:3}",
+            "{\"a\":1; [{\"b\":2}]:3}",
+            "{\"a\":1,\n{\"a\":1, {\"b\":2}:3}:4}"
+        };
+        for (String input : inputs) {
+            try {
+                new JSONObject(input);
+                fail("Expected an exception for " + input);
+            } catch (JSONException e) {
+                assertTrue("Expected a missing value error for " + input
+                        + " but got " + e.getMessage(),
+                        e.getMessage().startsWith("Missing value"));
+            }
+        }
     }
 
     @Test
